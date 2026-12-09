@@ -6,5 +6,10 @@ App(
     requires=["gui", "dialogs", "storage", "nfc", "notification"],
     stack_size=4096,
     order=10,
-    fap_category=App
+    fap_category="NFC",
+    # Release tags must match this version: (1, 0) -> v1.0
+    fap_version=(1, 0),
+    fap_description="Write magic ISO15693 (SLIX/SLIX2/SLIX-L) tags from .nfc files",
+    fap_author="Julienbxl",
+    fap_weburl="https://github.com/Julienbxl/SLI-Writer",
 )

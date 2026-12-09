@@ -145,6 +145,40 @@ Block write failed after all retries.
 
 ---
 
+## 📦 Releases & automatic builds
+
+Prebuilt `.fap` files are attached to the [GitHub releases](../../releases), one per firmware:
+
+```
+sli_writer-v1.0-ofw-1.5.1.fap        official firmware 1.5.1
+sli_writer-v1.0-unlshd-097.fap       Unleashed unlshd-097
+```
+
+A GitHub Actions workflow (`.github/workflows/flipper-build.yml`) keeps these up to date:
+
+- **New firmware:** a daily check builds the **latest app release** for the **current** official and Unleashed firmware release and attaches it, if not already there.
+- **New app version:** bump `fap_version` in `Flipper/application.fam` and merge to `main` — the workflow creates tag + release `vX.Y` with builds for both firmwares.
+
+Only the newest app release and the current firmware releases are built automatically.
+
+### Building for an older firmware or app version
+
+Check out the app version you want and point ufbt at that firmware's SDK:
+
+```bash
+git checkout v1.0          # app version (omit for the latest code)
+cd Flipper
+
+# Official firmware <ver>, e.g. 1.4.3
+ufbt update --hw-target=f7 --url=https://update.flipperzero.one/builds/firmware/<ver>/flipper-z-f7-sdk-<ver>.zip
+# Unleashed <ver>, e.g. unlshd-096
+ufbt update --hw-target=f7 --url=https://unleashedflip.com/fw/<ver>/flipper-z-f7-sdk-<ver>.zip
+
+ufbt build                 # -> ~/.ufbt/build/sli_writer.fap
+```
+
+---
+
 ## Related
 
 - [Unleashed Firmware](https://github.com/DarkFlippers/unleashed-firmware)

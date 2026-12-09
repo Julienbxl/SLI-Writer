@@ -1,0 +1,184 @@
+name: Build Flipper App
+
+# What this workflow does, depending on the trigger:
+#   pull_request          build for every firmware, upload only as workflow artifacts (CI check)
+#                         e.g. sli_writer-v1.0-1a2b3c4-ofw-1.5.1.fap (commit in the name, so a
+#                         CI build can't be mistaken for a release)
+#   push to main          same; but if fap_version in Flipper/application.fam has no tag vX.Y
+#                         yet, create tag + release vX.Y from this commit and attach the builds
+#   schedule / manual     build tag vX.Y for the current firmware releases and attach any
+#                         .fap that is missing (also creates vX.Y if a push was missed)
+#
+# To release: bump fap_version in Flipper/application.fam and merge to main.
+#
+# Release asset names: sli_writer-<app version>-<firmware version>.fap
+#   e.g. sli_writer-v1.0-ofw-1.5.1.fap, sli_writer-v1.0-unlshd-097.fap
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'Flipper/**'
+      - '.github/**'
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - 'Flipper/**'
+      - '.github/**'
+  schedule:
+    - cron: '23 5 * * *'     # daily: pick up new firmware releases
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.firmware.name }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # create releases / upload release assets
+    strategy:
+      fail-fast: false
+      matrix:
+        firmware:
+          - name: Official
+            index-url: https://update.flipperzero.one/firmware/directory.json
+            prefix: 'ofw-'   # official versions are bare numbers (1.5.1)
+          - name: Unleashed
+            index-url: https://up.unleashedflip.com/directory.json
+            prefix: ''       # Unleashed versions are already prefixed (unlshd-097)
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0     # needed to find and check out release tags
+
+      - name: Resolve latest ${{ matrix.firmware.name }} firmware release
+        id: fw
+        run: python3 .github/scripts/latest_fw.py "$INDEX_URL" >> "$GITHUB_OUTPUT"
+        env:
+          INDEX_URL: ${{ matrix.firmware.index-url }}
+
+      - name: Read app version
+        id: version
+        run: |
+          # fap_version=(1, 0) -> v1.0
+          version=$(sed -nE 's/^[[:space:]]*fap_version=\(([0-9]+),[[:space:]]*([0-9]+)\).*/\1.\2/p' Flipper/application.fam)
+          [ -n "$version" ] || { echo "::error::fap_version not found in Flipper/application.fam"; exit 1; }
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Decide what to build
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          TAG: ${{ steps.version.outputs.tag }}
+          FW_VERSION: ${{ steps.fw.outputs.version }}
+          PREFIX: ${{ matrix.firmware.prefix }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ] || [ "$REF_NAME" != "main" ]; then
+            publish=false                       # CI check only
+          elif ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            publish=true                        # new version: release from this commit
+          elif [ "$EVENT" = "push" ]; then
+            publish=false                       # version already released, CI check only
+          else
+            git checkout --quiet "$TAG"         # schedule/manual: rebuild the released code
+            publish=true
+          fi
+
+          if [ "$publish" = true ]; then
+            asset="sli_writer-${TAG}-${PREFIX}${FW_VERSION}.fap"
+            if gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF "$asset"; then
+              echo "::notice::$asset already attached to release $TAG - nothing to do."
+              publish=skip
+            fi
+          else
+            # CI builds carry the commit, so they can't be mistaken for a release
+            asset="sli_writer-${TAG}-$(git rev-parse --short HEAD)-${PREFIX}${FW_VERSION}.fap"
+          fi
+
+          { echo "asset=$asset"; echo "publish=$publish"; } >> "$GITHUB_OUTPUT"
+          echo "Plan: tag=$TAG asset=$asset publish=$publish"
+
+      - name: Set up Python
+        if: steps.plan.outputs.publish != 'skip'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.x'   # latest stable 3.x; only runs the ufbt bootstrap (the SDK toolchain ships its own Python)
+
+      - name: Install ufbt
+        if: steps.plan.outputs.publish != 'skip'
+        run: pip install -r .github/requirements.txt  # pinned, updated by Dependabot
+
+      - name: Install SDK ${{ steps.fw.outputs.version }}
+        if: steps.plan.outputs.publish != 'skip'
+        # Pin the exact SDK we resolved above, so the build matches the asset name.
+        run: ufbt update --hw-target=f7 --url="$SDK_URL"
+        env:
+          SDK_URL: ${{ steps.fw.outputs.sdk_url }}
+
+      - name: Build Flipper Application
+        if: steps.plan.outputs.publish != 'skip'
+        working-directory: Flipper
+        run: ufbt build
+
+      - name: Prepare artifact
+        if: steps.plan.outputs.publish != 'skip'
+        env:
+          ASSET: ${{ steps.plan.outputs.asset }}
+        run: |
+          mkdir -p dist
+          cp ~/.ufbt/build/sli_writer.fap "dist/$ASSET"
+          ls -la dist/
+
+      - name: Upload workflow artifact
+        if: steps.plan.outputs.publish != 'skip'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/${{ steps.plan.outputs.asset }}
+          archive: false     # single .fap, downloadable without unzipping (name = file name)
+          if-no-files-found: error
+
+      - name: Attach to GitHub release
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          ASSET: ${{ steps.plan.outputs.asset }}
+        run: |
+          set -euo pipefail
+          # Both matrix jobs may race to create the release; the loser just reuses it.
+          # --target only matters if the tag does not exist yet (new fap_version):
+          # then the tag is created at the commit we just built.
+          # Note: a tag created with GITHUB_TOKEN does not trigger another workflow run.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --title "SLI Writer $TAG" --notes \
+              "Pick the .fap matching your Flipper firmware: \`ofw-<version>\` = official firmware, \`unlshd-<version>\` = Unleashed. Builds for new firmware releases are added automatically." \
+              || gh release view "$TAG" >/dev/null
+          fi
+          gh release upload "$TAG" "dist/$ASSET"
+
+  keepalive:
+    # GitHub disables scheduled workflows after 60 days without repository activity
+    # (new firmware releases elsewhere don't count). Re-enabling the workflow through
+    # the API resets that timer without needing commits.
+    name: Keep daily schedule enabled
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          # workflow_ref = owner/repo/.github/workflows/<file>@refs/heads/<branch>
+          file=$(basename "${WORKFLOW_REF%@*}")
+          gh api -X PUT "repos/$REPO/actions/workflows/$file/enable"
