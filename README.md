@@ -92,20 +92,30 @@ The Gen2 layout command (`0x47`) is **intentionally NOT sent**.
 
 ## 🔨 Build from source
 
+> ℹ️ The prebuilt `Flipper/sli_writer.fap` targets **Unleashed** firmware (API 87.x).
+> It will not load on official firmware (API mismatch) — build it yourself using the steps below.
+
+The app builds unchanged against both Unleashed and the official firmware; only the SDK differs.
+
 ```bash
 # Install ufbt
 pip3 install ufbt
 
-# Pull Unleashed SDK
+# Pull the SDK matching your firmware — pick ONE:
+#   Unleashed
 ufbt update --index-url=https://up.unleashedflip.com/directory.json
+#   Official firmware (latest release, tested with 1.5.1)
+ufbt update --channel=release
 
 # Build
-cd sli_writer
+cd Flipper
 ufbt build
 
 # Copy .fap to your Flipper SD card
 cp /home/$USER/.ufbt/build/sli_writer.fap /path/to/SD/apps/NFC/
 ```
+
+The `.fap` must be rebuilt whenever your firmware's API major version changes.
 
 ---
 
